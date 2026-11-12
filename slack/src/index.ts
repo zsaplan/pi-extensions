@@ -9,6 +9,7 @@ import {
 import {fileURLToPath} from 'node:url';
 import {Type, type Static} from 'typebox';
 import {registerPublishingTools} from './publishing-tools.ts';
+import {registerThreadWatchTool} from './thread-watch.ts';
 import {SLACK_MESSAGE_WRITING_GUIDELINES} from './writing-guidelines.ts';
 import {
   prepareMessageLayout,
@@ -774,6 +775,9 @@ async function handleSlackCommand(
 
 export default function slackExtension(pi: ExtensionAPI) {
   const confirmSlackWrite = createSlackApprovalGate(pi);
+  registerThreadWatchTool(pi, {
+    client: tokenKind => requireSlackClientForTokenKind(tokenKind).client,
+  });
   registerPublishingTools(pi, {
     client: requireSlackWriteClient,
     confirm: confirmSlackWrite,

@@ -131,17 +131,23 @@ export class SlackApiError extends Error {
   readonly method: string;
   readonly slackError?: string;
   readonly status?: number;
+  readonly retryAfterSeconds?: number;
 
   constructor(
     method: string,
     message: string,
-    options: {slackError?: string; status?: number} = {},
+    options: {
+      slackError?: string;
+      status?: number;
+      retryAfterSeconds?: number;
+    } = {},
   ) {
     super(message);
     this.name = 'SlackApiError';
     this.method = method;
     this.slackError = options.slackError;
     this.status = options.status;
+    this.retryAfterSeconds = options.retryAfterSeconds;
   }
 }
 
@@ -230,17 +236,28 @@ export class SlackClient implements SlackApiCaller {
     });
 
     const text = await response.text();
-    const payload = parseSlackPayload(method, response.status, text);
+    let payload: unknown;
+    try {
+      payload = parseSlackPayload(method, response.status, text);
+    } catch (error) {
+      // Slack can rate-limit with a plain-text body; preserve Retry-After.
+      if (response.status !== 429) throw error;
+    }
     const slackError = getPayloadError(payload);
-
     if (response.status === 429) {
       const retryAfter = response.headers.get('retry-after');
+      const seconds = retryAfter?.trim() ? Number(retryAfter) : NaN;
       throw new SlackApiError(
         method,
         retryAfter
           ? `Slack API ${method} was rate limited; retry after ${retryAfter} seconds.`
           : `Slack API ${method} was rate limited.`,
-        {slackError, status: response.status},
+        {
+          slackError,
+          status: response.status,
+          retryAfterSeconds:
+            Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined,
+        },
       );
     }
 

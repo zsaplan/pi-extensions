@@ -150,6 +150,28 @@ The approval gate registers a `context` handler that supplies a nonpersisted sna
 
 Prompt and skill guidance allow concise substantive replies for relevant work in listed threads without another explicit posting request. Explicit user limits take priority; unrelated work, duplicates, routine progress, and unsolicited non-reply mutations remain excluded. This is model guidance, not an automatic publisher or an authorization substitute. The existing execution-time approval gate is unchanged.
 
+## Foreground thread waiting
+
+`thread-watch.ts` registers `slack_wait_for_thread_update` as a directly invoked, model-only tool. An explicit watch request supplies a channel ID, parent timestamp, and absolute deadline. The default cadence is five minutes (configurable from 60 to 3,600 seconds). Without `afterTs`, only replies posted after the watch starts are triggers. Resuming accepts only `watchId`, restoring the original target, reply timestamp, cadence, token kind, and deadline from the current session branch. Loading the extension never starts a watch.
+
+Quiet polls stay inside a cancellable Node wait, with progress updates rather than model turns. Requests, including pagination, have a 30-second budget capped by the remaining window. Batches contain at most 50 replies and use at most 10 pages. Slack pagination cursors are short-lived and never persisted. Only the returned tool result advances the durable reply timestamp; per-poll custom entries retain the prior cursor so an interrupted delivery can be replayed. This tool is model-only because nested Codemode calls do not persist its own tool-result entry. Large readable reply projections are saved privately to a temporary file rather than silently omitted.
+
+Checkpoints contain metadata, not tokens or message bodies. They survive compaction and reload in the same session and active branch; inherited checkpoints cannot resume in another session. Cancellation and session shutdown abort timers and HTTP work. State preservation does not provide scheduling: Pi and the host must stay running, and resumption is explicit. A gap during interruption, rate limiting, a late check, or agent work remains visible after catch-up. Results retain the latest 20 gap records plus the total record count. Expiry reports the last successful check and does not claim that later messages were observed. This first version watches new replies, not earlier-message edits or deletions, and never grants Slack write permission.
+
+Only this waiter retries documented HTTP 429 responses, respecting `Retry-After` and at least its configured cadence within the original deadline. A missing retry time, failed request, malformed response, or incomplete quiet scan returns `unavailable`, never a quiet success. Other tools retain their existing retry behavior; Slack mutations are never retried by this feature.
+
+Acceptance checks for the identified failure cases:
+
+- [x] Quiet polls stay inside the tool; activity and resumption preserve the deadline.
+- [x] Pagination, truncation, and interrupted delivery do not skip replies.
+- [x] Failed/partial reads are not quiet successes; rate limiting does not cause early retries.
+- [x] Cancellation/shutdown abort timers and requests; resumption preserves observation gaps.
+- [x] Abandoned branches and other sessions cannot resume the watch; no posting approval is created.
+- [x] Registered-tool/local-HTTP workflow, Slack verification, repository verification, and fresh Pi loading pass.
+- [ ] Complete an explicitly authorized five-hour live acceptance watch. Simulated-clock tests do not establish live reliability or continuity through host sleep.
+
+Automated validation (2026-11-12): all 129 Slack tests and root `npm run verify` passed; task-assistant retains one intentional skip. The first root attempt needed its generated task-assistant build in the new worktree; rebuilding that existing prerequisite resolved it without source changes. All five review categories approved. A fresh Pi 1.4 resource loader accepted the package and model-only schema with zero network calls. Repeatable evidence is in `slack/tmp/thread-watch-e2e/`: `report.json`, `verify-slack.log`, `verify-root-final.log`, `review-1.json`, and `load-worktree.json`. `check-load.mjs` repeats the loader check with checkout and report paths as its two arguments. No live Slack watch or write was performed.
+
 ## Canvas and file publishing
 
 `publishing.ts` owns native Canvas payloads, metadata allowlisting, upload validation/snapshots, and the external-upload flow. `publishing-tools.ts` registers publishing tools and delegates iterative Canvas tools to `canvas-tools.ts`, injecting the existing bot-client factory, confirmation gate, and truncated result formatter from `index.ts`. No new credential storage or Slack SDK is introduced.

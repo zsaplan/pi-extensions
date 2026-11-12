@@ -41,6 +41,7 @@ The user token must be able to access conversations before pi can read them. The
 - `slack_list_conversations` — list conversations visible to the selected user or bot token; `membership=member` uses Slack `users.conversations` for conversations the identity belongs to.
 - `slack_read_messages` — read recent messages, including structured blocks, using the selected token; `formatMode=verbatim` keeps readable line breaks, while `blocks` exposes source JSON.
 - `slack_read_thread` — read thread replies with the same compact/verbatim/blocks modes.
+- `slack_wait_for_thread_update` — wait in the foreground for new replies until a fixed deadline; resume by saved watch ID without quiet-poll model turns.
 - `slack_read_permalink` — parse a Slack archives permalink and read thread context, falling back to nearby history on `invalid_arguments`.
 - `slack_post_message` — post text, native Markdown, or a static block layout using `SLACK_BOT_TOKEN`. Only ordinary text can use `longTextMode=split`.
 - `slack_update_message` — replace a message by URL or channel/timestamp. Supply a complete rich layout, or explicitly opt into clearing it with `clearBlocks=true`; otherwise text edits inspect the existing message using `SLACK_USER_TOKEN`.
@@ -64,6 +65,39 @@ The user token must be able to access conversations before pi can read them. The
 ```
 
 Shows user/bot token configuration status or runs `auth.test` with `SLACK_USER_TOKEN`.
+
+## Bounded foreground thread watches
+
+Call `slack_wait_for_thread_update` directly when a user requests monitoring. Resolve channel names with `slack_resolve_channel` first. Start with a channel ID, parent `threadTs`, and the user's requested end time converted once to an absolute ISO timestamp with timezone:
+
+```json
+{"channel":"C0123456789","threadTs":"1712345678.000100","until":"<approved ISO deadline with timezone>","pollIntervalSeconds":300}
+```
+
+Replace the placeholders with the actual target and deadline. The default interval is 300 seconds; supported intervals are 60–3,600 seconds. `afterTs` optionally supplies the last reply already seen; without it, earlier replies are ignored. Reads default to the user token; `tokenKind=bot` is available only with the required read scopes and never falls back to another token.
+
+Quiet polls update progress without ending the tool call. The result is `updated`, `expired`, `cancelled`, or `unavailable`, with a `watch` checkpoint. After handling replies, resume using only the returned ID:
+
+```json
+{"watchId":"<returned watchId>"}
+```
+
+The original target, reply cursor, cadence, token kind, and deadline cannot be changed by a resume. Checkpoints survive reload/compaction in the same Pi session and active branch, not another session or an abandoned branch. Resumption is explicit; loading Pi never starts polling. The tool is model-only, so long waits cannot occupy a Codemode worker or lose their tool-result checkpoint in a nested call.
+
+- Pi and the host must remain running. The foreground session is occupied until replies, expiry, interruption, or failure; interrupt it before doing other work. Saved state is not a scheduler.
+- Only new replies trigger it. Edits to earlier messages and deletions are not tracked.
+- Requests and pagination have a 30-second budget capped by the remaining watch window. Batches contain at most 50 replies; `hasMore` indicates remaining backlog. Large readable text is marked truncated with `fullOutputPath`; inspect that file before acting on an incomplete projection.
+- `watch.checkCount` counts successful polls, not individual page requests. `lastSuccessfulCheckAt`, interruption state, and gap records describe actual observations. The most recent 20 gap records are retained with their total count. Expiry does not prove that nothing arrived after the last successful check. Catch-up does not erase gaps.
+- HTTP 429 retries wait for at least both `Retry-After` and the configured cadence, without extending the deadline. Other failed or incomplete reads return `unavailable`, never “no new replies.”
+- Watching grants no posting or action permission. Existing write approvals are unchanged. Keep routine watch mechanics in Pi rather than posting them to Slack.
+
+Repeat the offline workflow checks from the repository root:
+
+```bash
+node --test slack/test/thread-watch.test.ts
+```
+
+Evidence is written to `slack/tmp/thread-watch-e2e/report.json`. The workflow uses fixture credentials, a local HTTP server, real Pi session persistence, and a simulated clock for long windows; native timer/HTTP cancellation are also checked. It does not establish five-hour live reliability, upstream Slack behavior, or continuity through host sleep. Live acceptance remains a separate authorized check.
 
 ## Per-session approvals
 
