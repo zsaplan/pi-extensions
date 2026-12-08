@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type {
-  ContextEvent,
+  ContextWithSystemEvent,
   ContextEventResult,
   ExtensionContext,
 } from '@earendil-works/pi-coding-agent';
@@ -39,11 +39,12 @@ function harness() {
     {handler: (args: string, ctx: ExtensionContext) => Promise<void>}
   >();
   let contextHandler!: (
-    event: ContextEvent,
+    event: ContextWithSystemEvent,
     ctx: ExtensionContext,
-  ) => Promise<ContextEventResult>;
+  ) => Promise<ContextEventResult | undefined>;
   const pi = {
-    on(_event: string, handler: typeof contextHandler) {
+    on(event: string, handler: typeof contextHandler) {
+      assert.equal(event, 'context_with_system');
       contextHandler = handler;
     },
     appendEntry(customType: string, data: unknown) {
@@ -86,8 +87,12 @@ function harness() {
     };
   };
   const reload = () => createSlackApprovalGate(pi as never, lookup);
-  const context = (context = ctx) =>
-    contextHandler({type: 'context', messages: []}, context);
+  const context = async (
+    context = ctx,
+    messages: ContextWithSystemEvent['messages'] = [],
+  ) =>
+    (await contextHandler({type: 'context_with_system', messages}, context))
+      ?.messages ?? messages;
   return {entries, state, commands, ctx, reload, pi, lookup, context};
 }
 
@@ -107,36 +112,71 @@ test('context advertises only current verified thread grants and refreshes after
   });
   const h = harness();
   const gate = h.reload();
-  const snapshot = async (ctx = h.ctx) => {
-    const result = await h.context(ctx);
-    return JSON.stringify(result.messages);
-  };
-  assert.match(await snapshot(), /None\./);
+  const snapshot = (ctx = h.ctx) => h.context(ctx);
+  assert.deepEqual(await snapshot(), []);
   await gate(config, h.ctx, options);
   const first = await h.context();
   assert.match(JSON.stringify(first), /C12345678 thread 1.000001/);
   assert.ok(!JSON.stringify(first).includes(config.token));
   assert.equal(h.entries.length, 1); // Context snapshots are not persisted.
-  assert.match(await snapshot({...h.ctx, hasUI: false}), /None\./);
+  assert.deepEqual(await snapshot({...h.ctx, hasUI: false}), []);
   h.state.sessionId = 'fork';
-  assert.match(await snapshot(), /None\./);
+  assert.deepEqual(await snapshot(), []);
   h.state.sessionId = 'session-a';
   for (const token of ['other-workspace', 'other-bot']) {
     process.env.SLACK_BOT_TOKEN = token;
-    assert.match(await snapshot(), /None\./);
+    assert.deepEqual(await snapshot(), []);
   }
   process.env.SLACK_BOT_TOKEN = config.token;
   process.env.PI_SLACK_API_BASE_URL = 'https://other.test/api';
-  assert.match(await snapshot(), /None\./);
+  assert.deepEqual(await snapshot(), []);
   process.env.PI_SLACK_API_BASE_URL = config.apiBaseUrl;
   h.reload();
-  assert.match(await snapshot(), /C12345678 thread 1.000001/);
+  assert.match(JSON.stringify(await snapshot()), /C12345678 thread 1.000001/);
   await h.commands.get('slack-approvals')!.handler('clear', h.ctx);
-  assert.match(await snapshot(), /None\./);
+  assert.deepEqual(await snapshot(), []);
   process.env.PI_SLACK_SKIP_SEND_CONFIRM = '1';
-  assert.match(await snapshot(), /None\./);
+  assert.deepEqual(await snapshot(), []);
   delete process.env.SLACK_BOT_TOKEN;
-  assert.match(await snapshot(), /None\./);
+  assert.deepEqual(await snapshot(), []);
+});
+
+test('unchanged Slack permissions preserve the request prefix across continuations', async t => {
+  const h = harness();
+  const gate = h.reload();
+  const original = process.env.SLACK_BOT_TOKEN;
+  process.env.SLACK_BOT_TOKEN = config.token;
+  t.after(() => {
+    if (original === undefined) delete process.env.SLACK_BOT_TOKEN;
+    else process.env.SLACK_BOT_TOKEN = original;
+  });
+  const initial: ContextWithSystemEvent['messages'] = [
+    {role: 'system', content: 'initial prompt', timestamp: 1},
+    {role: 'user', content: 'investigate', timestamp: 2},
+  ];
+  const continuation: ContextWithSystemEvent['messages'] = [
+    {role: 'system', content: 'updated tools', timestamp: 3},
+    {role: 'user', content: 'continue', timestamp: 4},
+  ];
+  assert.equal(await h.context(h.ctx, initial), initial);
+  await gate(
+    {
+      ...config,
+      apiBaseUrl:
+        process.env.PI_SLACK_API_BASE_URL?.replace(/\/+$/, '') ||
+        config.apiBaseUrl,
+    },
+    h.ctx,
+    options,
+  );
+  const first = await h.context(h.ctx, initial);
+  assert.equal(first.length, initial.length + 1);
+  assert.equal(first[0], initial[0]);
+  assert.equal(first[1].role, 'custom');
+  assert.deepEqual(await h.context(h.ctx, [...initial, ...continuation]), [
+    ...first,
+    ...continuation,
+  ]);
 });
 
 test('Canvas grants and failed identity verification never advertise a thread', async t => {
@@ -158,13 +198,13 @@ test('Canvas grants and failed identity verification never advertise a thread', 
     threadScope: undefined,
     canvasScope: {canvasId: 'F123'},
   });
-  assert.match(JSON.stringify(await h.context()), /None\./);
+  assert.deepEqual(await h.context(), []);
   h.state.choice = 'Approve thread for this session';
   await gate(config, h.ctx, options);
   createSlackApprovalGate(h.pi as never, async () => {
     throw new Error('unavailable');
   });
-  assert.match(JSON.stringify(await h.context()), /None\./);
+  assert.deepEqual(await h.context(), []);
 });
 
 test('thread approval is reused and reload restores it without storing tokens', async () => {
