@@ -249,39 +249,42 @@ export function createSlackApprovalGate(
     );
   }
 
-  // Request-local context stays fresh after grants/revocations, including tool
-  // continuations. Never persist this snapshot or turn it into an outbound post.
-  pi.on('context', async (event, ctx) => {
-    let threads: Grant[] = [];
+  pi.on('context_with_system', async (event, ctx) => {
+    if (!ctx.hasUI) return;
     const grants = [...currentGrants(ctx).values()].filter(
       grant => grant.kind === 'thread',
     );
+    if (!grants.length) return;
     const config = readSlackWriteConfig().settings;
-    if (ctx.hasUI && config && grants.length) {
-      try {
-        const verified = await identity(config, ctx.signal);
-        threads = grants.filter(
-          grant => key(grant) === key({...grant, ...verified}),
-        );
-      } catch {
-        // Missing identity evidence must not advertise a proactive destination.
-      }
+    if (!config) return;
+    let verified: Identity;
+    try {
+      verified = await identity(config, ctx.signal);
+    } catch {
+      return;
     }
+    const threads = grants.filter(
+      grant => key(grant) === key({...grant, ...verified}),
+    );
+    if (!threads.length) return;
+
+    // Keep the notice before conversation history, without moving Pi's system/tool messages.
+    // A trailing notice moves past each new response and invalidates its reasoning prefix.
+    const offset = event.messages[0]?.role === 'system' ? 1 : 0;
     return {
       messages: [
-        ...event.messages,
+        ...event.messages.slice(0, offset),
         {
-          role: 'custom' as const,
+          role: 'custom',
           customType: 'slack-approved-threads',
           display: false,
-          timestamp: Date.now(),
+          timestamp: 0,
           content: [
             'Current Slack proactive-update destinations (extension-verified session thread grants):',
-            ...(threads.length
-              ? threads.map(grant => describe(grant))
-              : ['None.']),
+            ...threads.map(describe),
           ].join('\n'),
         },
+        ...event.messages.slice(offset),
       ],
     };
   });
