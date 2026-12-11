@@ -5,11 +5,14 @@ import {basename, resolve} from 'node:path';
 import {
   SlackApiError,
   collectSlackWarnings,
-  postMessage,
+  authTest,
+  readThreadReplies,
+  type SlackMessage,
   type ChatUpdateMessageResponse,
   type SlackApiCaller,
   type SlackApiEnvelope,
 } from './slack.ts';
+import {messageFileIds} from './message-content.ts';
 
 export const CANVAS_MARKDOWN_LIMIT = 1048576;
 
@@ -250,7 +253,7 @@ function broadcastTarget(input: UploadInput) {
     throw new Error(
       'replyBroadcast requires channel, threadTs and initialComment.',
     );
-  return {channel, threadTs, text};
+  return {channel, threadTs};
 }
 
 export function validateUpload(input: UploadInput): void {
@@ -341,66 +344,108 @@ export async function uploadFile(
   input: UploadInput,
   prepared: PreparedUpload,
   signal?: AbortSignal,
+  reader?: SlackApiCaller,
 ) {
   if (!input.replyBroadcast)
     return completeUpload(client, input, prepared, signal);
-
-  const target = broadcastTarget(input);
-  const {channel, threadTs, text} = target;
-  // Completion cannot broadcast. Keep the file private until chat.update
-  // attaches it to the same ordinary reply that it promotes.
-  const {title, snippetType, altText} = input;
-  const file = await completeUpload(
-    client,
-    {title, snippetType, altText},
-    prepared,
-    signal,
-  );
-  const context = `Private upload completed; fileId=${file.fileId}, channel=${channel}, threadTs=${threadTs}`;
-  const reply = await publishingWrite(
-    () => postMessage(client, {...target, replyBroadcast: false}, signal),
-    `${context}. Caption post failed; check the thread before retrying`,
-  );
-  const {ts} = reply;
-  if (
-    !reply.ok ||
-    reply.channel !== channel ||
-    !ts ||
-    ts === threadTs ||
-    reply.message?.thread_ts !== threadTs ||
-    reply.message.ts !== ts
-  ) {
+  const {channel, threadTs} = broadcastTarget(input);
+  if (!reader)
     throw new Error(
-      `${context}. Could not verify the caption reply (ts=${ts ?? 'unknown'}). No broadcast attempted. Inspect the thread; do not repost.`,
+      'A Slack read client is required to verify the file reply.',
+    );
+  const bot = await authTest(client, signal);
+  if (!bot.user_id) throw new Error('Unable to verify the bot identity.');
+  const oldest = String(Math.floor(Date.now() / 1000) - 60);
+  const file = await completeUpload(client, input, prepared, signal);
+  const context = `Upload completed; fileId=${file.fileId}, channel=${channel}, threadTs=${threadTs}`;
+  let replies: SlackMessage[];
+  try {
+    replies = await readThreadReplies(
+      reader,
+      channel,
+      threadTs,
+      {oldest, limit: 100},
+      signal,
+    );
+  } catch (error) {
+    const reason =
+      error instanceof SlackApiError ? error.message : 'Thread read failed.';
+    throw new Error(
+      `${context}. ${reason} No broadcast attempted. Inspect the thread; do not re-upload.`,
     );
   }
-  const posted = `${context}, replyTs=${ts}. Caption posted`;
+  const matches = replies.filter(reply =>
+    messageFileIds(reply).includes(file.fileId),
+  );
+  if (matches.length !== 1 || !matches[0].text?.trim())
+    throw new Error(
+      `${context}. Could not verify one file reply with a caption. No broadcast attempted. Inspect the thread; do not re-upload.`,
+    );
+  const reply = matches[0];
+  verifyBroadcastReply(reply, threadTs, bot.user_id, context);
+  const broadcast = await broadcastReply(
+    client,
+    channel,
+    reply.ts,
+    context,
+    signal,
+  );
+  return {
+    ...file,
+    ...broadcast,
+    warnings: [...file.warnings, ...broadcast.warnings],
+  };
+}
+
+export function verifyBroadcastReply(
+  reply: SlackMessage,
+  threadTs: string,
+  botUserId: string | undefined,
+  context: string,
+) {
+  if (
+    !reply.ts ||
+    reply.ts === threadTs ||
+    reply.thread_ts !== threadTs ||
+    !botUserId ||
+    reply.user !== botUserId ||
+    ['thread_broadcast', 'reply_broadcast'].includes(reply.subtype ?? '')
+  )
+    throw new Error(
+      `${context}. Expected an unbroadcast bot reply in the specified thread. No broadcast attempted; do not repost.`,
+    );
+}
+
+export async function broadcastReply(
+  client: SlackApiCaller,
+  channel: string,
+  ts: string,
+  context: string,
+  signal?: AbortSignal,
+) {
+  const target = `${context}, replyTs=${ts}`;
+  if (signal?.aborted)
+    throw new Error(`${target}. Broadcast cancelled. Do not repost.`);
+  // Slack rejects any content in a promotion (no_dual_broadcast_content_update).
   const update = await publishingWrite(
     () =>
       client.call<ChatUpdateMessageResponse>(
         'chat.update',
-        {channel, ts, text, file_ids: [file.fileId], reply_broadcast: true},
+        {channel, ts, reply_broadcast: true},
         signal,
       ),
-    `${posted}; attachment and broadcast not confirmed. Do not repost`,
+    `${target}. Broadcast not confirmed. Do not repost`,
   );
   if (!update.ok || update.channel !== channel || update.ts !== ts)
     throw new Error(
-      `${posted}; attachment and broadcast uncertain. Inspect the reply; do not repost.`,
+      `${target}. Broadcast uncertain. Inspect channel history; do not repost.`,
     );
   return {
-    fileId: file.fileId,
     channel,
-    threadTs,
     ts,
     stage: 'broadcast_requested',
-    visibility: 'channel_share_requested',
-    warnings: [
-      ...file.warnings,
-      ...collectSlackWarnings(reply),
-      ...collectSlackWarnings(update),
-    ],
-    note: 'Verify the file on the reply and its broadcast in channel history before claiming delivery. Do not repost.',
+    warnings: collectSlackWarnings(update),
+    note: 'Verify this reply in channel history before claiming delivery. Do not repost.',
   };
 }
 

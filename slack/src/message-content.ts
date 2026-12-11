@@ -126,16 +126,20 @@ export interface MessageContent {
   attachments?: unknown[];
 }
 
+// Verify attachments without exposing private file metadata or download URLs.
+export function messageFileIds(message: MessageContent): string[] {
+  return array(message.files)
+    .map(file => string(object(file).id))
+    .filter(id => /^F[A-Z0-9]+$/.test(id));
+}
+
 export function messageContentSource(message: MessageContent): string {
   return JSON.stringify(
     {
       text: message.text,
       blocks: message.blocks,
       attachments: message.attachments,
-      // Verify attachments without exposing private file metadata or download URLs.
-      fileIds: message.files
-        ?.map(file => string(object(file).id))
-        .filter(id => /^F[A-Z0-9]+$/.test(id)),
+      fileIds: message.files ? messageFileIds(message) : undefined,
     },
     null,
     2,

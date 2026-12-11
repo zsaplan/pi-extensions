@@ -277,6 +277,63 @@ test('slack_post_message splits long text and returns all part timestamps', asyn
   );
 });
 
+test('promoting a verified reply never sends replacement content or broadcasts the wrong message', async t => {
+  const channel = 'C12345678';
+  const threadTs = '1.000001';
+  const ts = '2.000001';
+  const reply = {
+    ts,
+    thread_ts: threadTs,
+    user: 'UBOT',
+    subtype: 'file_share',
+    text: 'Report',
+    files: [{id: 'F123'}],
+    blocks: [{type: 'divider'}],
+  };
+  const {tools, calls} = setupSlackEnv(t, call => {
+    if (call.method === 'auth.test') return {ok: true, user_id: 'UBOT'};
+    if (call.method === 'conversations.replies') {
+      assert.equal(call.authorization, 'Bearer xoxp-user');
+      assert.equal(call.body.ts, threadTs);
+      return {ok: true, messages: [reply]};
+    }
+    assert.equal(call.method, 'chat.update');
+    assert.equal(call.authorization, 'Bearer xoxb-bot');
+    return {ok: true, channel, ts};
+  });
+  const run = (params: Record<string, unknown>) =>
+    tools
+      .get('slack_broadcast_reply')!
+      .execute('test', {confirm: true, ...params}, undefined, undefined, {
+        hasUI: false,
+      });
+  const target = {channel, ts, threadTs};
+  await assert.rejects(run({...target, ts: threadTs}), /distinct parent/);
+  await assert.rejects(
+    run({...target, expectedFileId: 'F456'}),
+    /Expected file/,
+  );
+  for (const change of [
+    {thread_ts: '9.000001'},
+    {user: 'UOTHER'},
+    {subtype: 'thread_broadcast'},
+  ]) {
+    const original = {...reply};
+    Object.assign(reply, change);
+    await assert.rejects(run(target), /unbroadcast bot reply/);
+    Object.assign(reply, original);
+  }
+  const result = await run({
+    url: 'https://example.slack.com/archives/C12345678/p2000001?thread_ts=1.000001',
+    expectedFileId: 'F123',
+  });
+  assert.match(textFromResult(result), /broadcast_requested/);
+  assert.deepEqual(
+    calls.filter(c => c.method.startsWith('chat.')).map(c => c.body),
+    [{channel, ts, reply_broadcast: true}],
+  );
+});
+
 test('slack_update_message can split updates into continuation replies', async t => {
   const {calls, tools} = setupSlackEnv(t, (call, index) => ({
     ok: true,

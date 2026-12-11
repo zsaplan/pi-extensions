@@ -252,7 +252,7 @@ test('upload sends unauthenticated bytes then finalizes with channel/thread and 
   ]);
 });
 
-test('broadcast attaches a private upload only to its verified caption reply and never retries', async t => {
+test('file reply precedes a broadcast-only update; uncertain delivery never reposts', async t => {
   t.mock.method(globalThis, 'fetch', async () => new Response('OK'));
   const input = {
     content: 'release',
@@ -264,10 +264,10 @@ test('broadcast attaches a private upload only to its verified caption reply and
   };
   const prepared = await prepareUpload(input, '/', 100);
   const calls: string[] = [];
-  let parent = '1.0';
   let fail = false;
   const client = caller((method, body) => {
     calls.push(method);
+    if (method === 'auth.test') return {ok: true, user_id: 'UBOT'};
     if (method === 'files.getUploadURLExternal')
       return {
         ok: true,
@@ -275,35 +275,35 @@ test('broadcast attaches a private upload only to its verified caption reply and
         upload_url: 'https://files.slack.com/upload/test',
       };
     if (method === 'files.completeUploadExternal') {
-      assert.equal(body.channel_id, undefined);
-      assert.equal(body.thread_ts, undefined);
-      assert.equal(body.initial_comment, undefined);
+      assert.equal(body.channel_id, input.channel);
+      assert.equal(body.thread_ts, input.threadTs);
+      assert.equal(body.initial_comment, input.initialComment);
       return {ok: true, files: [{id: 'F123'}]};
     }
-    assert.equal(body.channel, input.channel);
-    assert.equal(body.text, input.initialComment);
-    if (method === 'chat.postMessage') {
-      assert.equal(body.thread_ts, input.threadTs);
-      assert.equal(body.reply_broadcast, false);
-      return {
-        ok: true,
-        channel: 'C123',
-        ts: '2.0',
-        message: {thread_ts: parent, ts: '2.0'},
-      };
-    }
     assert.equal(method, 'chat.update');
-    assert.equal(body.ts, '2.0');
-    assert.deepEqual(body.file_ids, ['F123']);
-    assert.equal(body.reply_broadcast, true);
+    assert.deepEqual(body, {channel: 'C123', ts: '2.0', reply_broadcast: true});
     if (fail) throw new Error('lost response');
     return {ok: true, channel: 'C123', ts: '2.0'};
   });
-  const run = () => uploadFile(client, input, prepared);
+  const reply = {
+    ts: '2.0',
+    thread_ts: '1.0',
+    text: 'Ready',
+    user: 'UBOT',
+    files: [{id: 'F123'}],
+  };
+  const reader = caller((method, body) => {
+    calls.push(method);
+    assert.equal(method, 'conversations.replies');
+    assert.equal(body.ts, input.threadTs);
+    return {ok: true, messages: [{...reply, ts: '3.0', files: []}, reply]};
+  });
+  const run = () => uploadFile(client, input, prepared, undefined, reader);
   const expected = [
+    'auth.test',
     'files.getUploadURLExternal',
     'files.completeUploadExternal',
-    'chat.postMessage',
+    'conversations.replies',
     'chat.update',
   ];
   assert.equal((await run()).stage, 'broadcast_requested');
@@ -311,8 +311,8 @@ test('broadcast attaches a private upload only to its verified caption reply and
   fail = true;
   await assert.rejects(run(), /fileId=F123.*replyTs=2.0.*Do not repost/);
   assert.deepEqual(calls.splice(0), expected);
-  parent = '3.0';
-  await assert.rejects(run(), /No broadcast attempted/);
+  reply.files = [];
+  await assert.rejects(run(), /fileId=F123.*No broadcast attempted/);
   assert.deepEqual(calls, expected.slice(0, -1));
 });
 
