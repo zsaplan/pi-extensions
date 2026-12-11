@@ -23,7 +23,7 @@ import {
 } from './publishing.ts';
 import {
   messageContentRevision,
-  messageContentText,
+  messageContentSource,
   messageFileIds,
 } from './message-content.ts';
 import {
@@ -363,7 +363,7 @@ export function registerPublishingTools(
       await deps.confirm(config, ctx, {
         title: 'Broadcast this existing reply to the channel?',
         target: `${target}, replyTs=${ts}`,
-        preview: `Files: ${fileIds.join(', ') || 'none'}\n${preview(messageContentText(reply))}`,
+        preview: `Reply source (notification text, layout and file IDs):\n${messageContentSource(reply)}`,
         confirm: params.confirm,
         signal,
       });

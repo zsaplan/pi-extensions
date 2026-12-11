@@ -334,7 +334,10 @@ test('promoting a verified reply never sends replacement content or broadcasts t
         {
           hasUI: true,
           ui: {
-            confirm: async () => {
+            confirm: async (_title: string, body: string) => {
+              assert.ok(body.includes(reply.text));
+              assert.ok(body.includes('divider'));
+              assert.ok(body.includes('F123'));
               change();
               return true;
             },
