@@ -323,6 +323,44 @@ test('promoting a verified reply never sends replacement content or broadcasts t
     await assert.rejects(run(target), /unbroadcast bot reply/);
     Object.assign(reply, original);
   }
+  const approveWhile = (change: () => void) =>
+    tools
+      .get('slack_broadcast_reply')!
+      .execute(
+        'test',
+        {...target, expectedFileId: 'F123'},
+        undefined,
+        undefined,
+        {
+          hasUI: true,
+          ui: {
+            confirm: async () => {
+              change();
+              return true;
+            },
+          },
+        },
+      );
+  await assert.rejects(
+    approveWhile(() => {
+      reply.text = 'Not approved';
+    }),
+    /changed during confirmation/,
+  );
+  await assert.rejects(
+    approveWhile(() => {
+      reply.files = [];
+    }),
+    /Expected file/,
+  );
+  reply.files = [{id: 'F123'}];
+  await assert.rejects(
+    approveWhile(() => {
+      reply.subtype = 'thread_broadcast';
+    }),
+    /unbroadcast bot reply/,
+  );
+  reply.subtype = 'file_share';
   const result = await run({
     url: 'https://example.slack.com/archives/C12345678/p2000001?thread_ts=1.000001',
     expectedFileId: 'F123',

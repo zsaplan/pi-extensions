@@ -264,7 +264,7 @@ export function registerPublishingTools(
     name: 'slack_broadcast_reply',
     label: 'Slack Broadcast Existing Reply',
     description:
-      'Broadcast one existing bot-owned thread reply to its channel without editing content or posting another message. Requires separate approval, not a thread grant.',
+      'Broadcast one existing bot-owned thread reply to its channel without editing content or posting another message. Normal write confirmation settings apply; thread grants never cover broadcasts.',
     promptGuidelines: [
       'Use slack_broadcast_reply only when explicitly asked to broadcast an existing reply. Read the exact reply first. Supply the reply URL or channel and reply ts, plus the parent threadTs if absent from the URL. For file replies pass expectedFileId from blocks-mode readback.',
       'Finish and verify content changes separately before broadcasting. Never repost or re-upload to promote an existing reply. Confirm the same timestamp in channel history; on uncertainty stop and report the target.',
@@ -332,26 +332,40 @@ export function registerPublishingTools(
         destination,
         readSignal,
       );
-      const replies = await readThreadReplies(
-        reader,
-        channel,
-        threadTs,
-        {oldest: ts, latest: ts, inclusive: true, limit: 2},
-        readSignal,
-      );
-      const reply = replies.find(item => item.ts === ts);
-      if (!reply)
-        throw new Error(
-          'Could not verify the exact Slack reply. No broadcast attempted.',
-        );
       const target = `BROADCAST to channel ${channel}, threadTs=${threadTs}`;
       const bot = await authTest(client, readSignal);
-      verifyBroadcastReply(reply, threadTs, bot.user_id, target);
-      const fileIds = messageFileIds(reply);
-      if (params.expectedFileId && !fileIds.includes(params.expectedFileId))
-        throw new Error(
-          'Expected file is not attached to this reply. No broadcast attempted.',
+      const inspect = async () => {
+        const replies = await readThreadReplies(
+          reader,
+          channel,
+          threadTs,
+          {oldest: ts, latest: ts, inclusive: true, limit: 2},
+          deadline(signal),
         );
+        const reply = replies.find(item => item.ts === ts);
+        if (!reply)
+          throw new Error(
+            'Could not verify the exact Slack reply. No broadcast attempted.',
+          );
+        verifyBroadcastReply(reply, threadTs, bot.user_id, target);
+        const fileIds = messageFileIds(reply);
+        if (params.expectedFileId && !fileIds.includes(params.expectedFileId))
+          throw new Error(
+            'Expected file is not attached to this reply. No broadcast attempted.',
+          );
+        // Slack can regenerate block IDs between reads of unchanged content.
+        const revision = JSON.stringify(
+          {
+            text: reply.text,
+            blocks: reply.blocks,
+            attachments: reply.attachments,
+            fileIds,
+          },
+          (key, value) => (key === 'block_id' ? undefined : value),
+        );
+        return {reply, fileIds, revision};
+      };
+      const {reply, fileIds, revision} = await inspect();
       await deps.confirm(config, ctx, {
         title: 'Broadcast this existing reply to the channel?',
         target: `${target}, replyTs=${ts}`,
@@ -359,6 +373,14 @@ export function registerPublishingTools(
         confirm: params.confirm,
         signal,
       });
+      if (
+        ctx.hasUI &&
+        !config.skipSendConfirm &&
+        (await inspect()).revision !== revision
+      )
+        throw new Error(
+          'Reply changed during confirmation. Read it again before requesting fresh approval. No broadcast attempted.',
+        );
       return result({
         ...(await broadcastReply(
           client,
