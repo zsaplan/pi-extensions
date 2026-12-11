@@ -133,16 +133,25 @@ export function messageFileIds(message: MessageContent): string[] {
     .filter(id => /^F[A-Z0-9]+$/.test(id));
 }
 
+function messageContentFields(message: MessageContent) {
+  return {
+    text: message.text,
+    blocks: message.blocks,
+    attachments: message.attachments,
+    fileIds: message.files ? messageFileIds(message) : undefined,
+  };
+}
+
 export function messageContentSource(message: MessageContent): string {
+  return JSON.stringify(messageContentFields(message), null, 2);
+}
+
+export function messageContentRevision(message: MessageContent): string {
+  const fields = messageContentFields(message);
+  // Slack can regenerate block IDs between reads of unchanged content.
   return JSON.stringify(
-    {
-      text: message.text,
-      blocks: message.blocks,
-      attachments: message.attachments,
-      fileIds: message.files ? messageFileIds(message) : undefined,
-    },
-    null,
-    2,
+    {...fields, fileIds: fields.fileIds ?? []},
+    (key, value) => (key === 'block_id' ? undefined : value),
   );
 }
 

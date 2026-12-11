@@ -21,7 +21,11 @@ import {
   uploadFile,
   verifyBroadcastReply,
 } from './publishing.ts';
-import {messageContentText, messageFileIds} from './message-content.ts';
+import {
+  messageContentRevision,
+  messageContentText,
+  messageFileIds,
+} from './message-content.ts';
 import {
   authTest,
   parseSlackPermalink,
@@ -353,17 +357,7 @@ export function registerPublishingTools(
           throw new Error(
             'Expected file is not attached to this reply. No broadcast attempted.',
           );
-        // Slack can regenerate block IDs between reads of unchanged content.
-        const revision = JSON.stringify(
-          {
-            text: reply.text,
-            blocks: reply.blocks,
-            attachments: reply.attachments,
-            fileIds,
-          },
-          (key, value) => (key === 'block_id' ? undefined : value),
-        );
-        return {reply, fileIds, revision};
+        return {reply, fileIds, revision: messageContentRevision(reply)};
       };
       const {reply, fileIds, revision} = await inspect();
       await deps.confirm(config, ctx, {

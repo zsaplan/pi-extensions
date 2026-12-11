@@ -311,6 +311,13 @@ test('file reply precedes a broadcast-only update; uncertain delivery never repo
   fail = true;
   await assert.rejects(run(), /fileId=F123.*replyTs=2.0.*Do not repost/);
   assert.deepEqual(calls.splice(0), expected);
+  reply.text = 'Edited caption';
+  await assert.rejects(
+    run(),
+    /fileId=F123.*replyTs=2.0.*No broadcast attempted/,
+  );
+  assert.deepEqual(calls.splice(0), expected.slice(0, -1));
+  reply.text = input.initialComment;
   reply.files = [];
   await assert.rejects(run(), /fileId=F123.*No broadcast attempted/);
   assert.deepEqual(calls, expected.slice(0, -1));
