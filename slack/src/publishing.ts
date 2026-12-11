@@ -377,12 +377,20 @@ export async function uploadFile(
   const matches = replies.filter(reply =>
     messageFileIds(reply).includes(file.fileId),
   );
-  if (matches.length !== 1 || !matches[0].text?.trim())
+  if (matches.length !== 1)
     throw new Error(
-      `${context}. Could not verify one file reply with a caption. No broadcast attempted. Inspect the thread; do not re-upload.`,
+      `${context}. Could not verify one file reply. No broadcast attempted. Inspect the thread; do not re-upload.`,
     );
   const reply = matches[0];
   verifyBroadcastReply(reply, threadTs, bot.user_id, context);
+  if (
+    reply.text !== input.initialComment ||
+    'edited' in reply ||
+    reply.files?.length !== 1
+  )
+    throw new Error(
+      `${context}, replyTs=${reply.ts}. Could not verify the original caption and file. No broadcast attempted. Inspect the reply; do not re-upload.`,
+    );
   const broadcast = await broadcastReply(
     client,
     channel,

@@ -21,7 +21,11 @@ import {
   uploadFile,
   verifyBroadcastReply,
 } from './publishing.ts';
-import {messageContentText, messageFileIds} from './message-content.ts';
+import {
+  messageContentRevision,
+  messageContentSource,
+  messageFileIds,
+} from './message-content.ts';
 import {
   authTest,
   parseSlackPermalink,
@@ -264,7 +268,7 @@ export function registerPublishingTools(
     name: 'slack_broadcast_reply',
     label: 'Slack Broadcast Existing Reply',
     description:
-      'Broadcast one existing bot-owned thread reply to its channel without editing content or posting another message. Requires separate approval, not a thread grant.',
+      'Broadcast one existing bot-owned thread reply to its channel without editing content or posting another message. Normal write confirmation settings apply; thread grants never cover broadcasts.',
     promptGuidelines: [
       'Use slack_broadcast_reply only when explicitly asked to broadcast an existing reply. Read the exact reply first. Supply the reply URL or channel and reply ts, plus the parent threadTs if absent from the URL. For file replies pass expectedFileId from blocks-mode readback.',
       'Finish and verify content changes separately before broadcasting. Never repost or re-upload to promote an existing reply. Confirm the same timestamp in channel history; on uncertainty stop and report the target.',
@@ -291,7 +295,7 @@ export function registerPublishingTools(
           Type.String({
             pattern: '^F[A-Z0-9]+$',
             description:
-              'Require this exact file on the reply before broadcasting.',
+              'Required for a file reply. Only this single file may be attached; omit for replies without files.',
           }),
         ),
         confirm,
@@ -332,33 +336,50 @@ export function registerPublishingTools(
         destination,
         readSignal,
       );
-      const replies = await readThreadReplies(
-        reader,
-        channel,
-        threadTs,
-        {oldest: ts, latest: ts, inclusive: true, limit: 2},
-        readSignal,
-      );
-      const reply = replies.find(item => item.ts === ts);
-      if (!reply)
-        throw new Error(
-          'Could not verify the exact Slack reply. No broadcast attempted.',
-        );
       const target = `BROADCAST to channel ${channel}, threadTs=${threadTs}`;
       const bot = await authTest(client, readSignal);
-      verifyBroadcastReply(reply, threadTs, bot.user_id, target);
-      const fileIds = messageFileIds(reply);
-      if (params.expectedFileId && !fileIds.includes(params.expectedFileId))
-        throw new Error(
-          'Expected file is not attached to this reply. No broadcast attempted.',
+      const inspect = async () => {
+        const replies = await readThreadReplies(
+          reader,
+          channel,
+          threadTs,
+          {oldest: ts, latest: ts, inclusive: true, limit: 2},
+          deadline(signal),
         );
+        const reply = replies.find(item => item.ts === ts);
+        if (!reply)
+          throw new Error(
+            'Could not verify the exact Slack reply. No broadcast attempted.',
+          );
+        verifyBroadcastReply(reply, threadTs, bot.user_id, target);
+        const fileIds = messageFileIds(reply);
+        const files = reply.files ?? [];
+        if (
+          !Array.isArray(files) ||
+          files.length !== (params.expectedFileId ? 1 : 0) ||
+          fileIds[0] !== params.expectedFileId
+        )
+          throw new Error(
+            'Expected file mismatch. Specify expectedFileId for exactly one attached file, or omit it for no files. No broadcast attempted.',
+          );
+        return {reply, fileIds, revision: messageContentRevision(reply)};
+      };
+      const {reply, fileIds, revision} = await inspect();
       await deps.confirm(config, ctx, {
         title: 'Broadcast this existing reply to the channel?',
         target: `${target}, replyTs=${ts}`,
-        preview: `Files: ${fileIds.join(', ') || 'none'}\n${preview(messageContentText(reply))}`,
+        preview: `Reply source (notification text, layout and file IDs):\n${messageContentSource(reply)}`,
         confirm: params.confirm,
         signal,
       });
+      if (
+        ctx.hasUI &&
+        !config.skipSendConfirm &&
+        (await inspect()).revision !== revision
+      )
+        throw new Error(
+          'Reply changed during confirmation. Read it again before requesting fresh approval. No broadcast attempted.',
+        );
       return result({
         ...(await broadcastReply(
           client,
