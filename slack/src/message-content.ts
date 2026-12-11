@@ -121,8 +121,16 @@ function render(value: unknown, depth = 0): string {
 
 export interface MessageContent {
   text?: string;
+  files?: unknown[];
   blocks?: unknown[];
   attachments?: unknown[];
+}
+
+// Verify attachments without exposing private file metadata or download URLs.
+export function messageFileIds(message: MessageContent): string[] {
+  return array(message.files)
+    .map(file => string(object(file).id))
+    .filter(id => /^F[A-Z0-9]+$/.test(id));
 }
 
 export function messageContentSource(message: MessageContent): string {
@@ -131,6 +139,7 @@ export function messageContentSource(message: MessageContent): string {
       text: message.text,
       blocks: message.blocks,
       attachments: message.attachments,
+      fileIds: message.files ? messageFileIds(message) : undefined,
     },
     null,
     2,

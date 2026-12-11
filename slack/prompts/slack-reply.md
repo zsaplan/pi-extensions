@@ -6,7 +6,7 @@ Prepare a Slack message from the current findings. Read and follow the slack-pub
 
 Treat the additional direction below as the requested mode, destination, and editorial guidance. Default to drafting here without calling a Slack write tool. A local HTML draft is allowed. Send only when explicitly requested in this invocation or a subsequent user message, subject to existing approval gates. A supplied permalink alone is not a send request. An explicit draft-only instruction takes priority.
 
-Use the supplied destination, or the clearly established originating thread. Read the relevant thread as needed for audience, current context, and duplicate updates. Preserve an explicit request for a new channel-level post; ask only if the destination remains materially ambiguous. Do not broadcast unless requested.
+Use the supplied destination, or the clearly established originating thread. Read the relevant thread as needed for audience, current context, and duplicate updates. Preserve an explicit request for a new channel-level post; ask only if the destination remains materially ambiguous. Do not broadcast unless requested. To promote an existing reply, verify it and any attached file, then use `slack_broadcast_reply` without changing the message. Never post a duplicate.
 
 Write for the people in that discussion. Lead with the answer, impact, or change. Explain technical findings in familiar language. For follow-ups, include only new information and context needed to understand it.
 

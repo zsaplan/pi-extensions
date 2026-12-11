@@ -59,7 +59,7 @@ const TOKEN_KIND_SCHEMA = Type.Optional(
 const FORMAT_MODE_SCHEMA = Type.Optional(
   Type.String({
     description:
-      'compact: readable text including blocks, collapsed whitespace (default). verbatim: readable projection with line breaks, not lossless source. blocks: original text/blocks/attachments JSON, subject to output limits.',
+      'compact: readable text including blocks, collapsed whitespace (default). verbatim: readable projection with line breaks, not lossless source. blocks: original text/blocks/attachments JSON and attached fileIds, subject to output limits.',
   }),
 );
 const LONG_TEXT_MODE_SCHEMA = Type.Optional(
@@ -776,6 +776,7 @@ export default function slackExtension(pi: ExtensionAPI) {
   const confirmSlackWrite = createSlackApprovalGate(pi);
   registerPublishingTools(pi, {
     client: requireSlackWriteClient,
+    reader: () => requireSlackClientForTokenKind('user').client,
     confirm: confirmSlackWrite,
     result: textToolResult,
   });
@@ -1102,6 +1103,7 @@ export default function slackExtension(pi: ExtensionAPI) {
       'Use slack_post_message when the user asks to send or reply, or for a relevant substantive update to a thread listed in the current extension-verified proactive-update destinations. Respect draft-only requests and explicit user limits. Read the thread when needed to establish relevance and avoid duplicates. If multiple destinations could fit and context does not resolve which one, ask rather than guess. Proactive permission covers concise non-broadcast replies only, not unsolicited uploads, edits, Canvas changes, deletes, or top-level posts. No current listed destination means an explicit posting request is needed; earlier context and global confirmation bypass settings do not create proactive permission.',
       'For ongoing investigations, announce substantive new evidence, changed conclusions, meaningful investigation blockers, material uncertainty, or final outcomes—not document editing, formatting, routine verification, or internal tool limitations. Keep routine operational status in the Pi session unless explicitly requested in Slack. Editorial-only changes need no announcement.',
       'slack_post_message sends chat.postMessage with SLACK_BOT_TOKEN, not SLACK_USER_TOKEN.',
+      'For an existing reply use slack_broadcast_reply instead of posting a duplicate. To publish first and promote later, omit replyBroadcast and keep the returned reply ts.',
       'slack_post_message requires interactive approval unless its exact thread has a session grant or PI_SLACK_SKIP_SEND_CONFIRM=1 is set. Choose Approve thread for this session to allow future replies/uploads there; conversational pre-approval alone does not create an extension grant.',
       'For a requested thread-only reply, use the slack-publish-report skill to choose the format when the user leaves it open.',
       'Use markdown for narrative reports or static blocks for metric dashboards, with an essential-content text fallback. Rich messages cannot be split. Ordinary long text is rejected by default; use longTextMode=split only when multi-part posting is acceptable.',

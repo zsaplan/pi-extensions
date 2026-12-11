@@ -53,6 +53,7 @@ The user token must be able to access conversations before pi can read them. The
 - `slack_edit_canvas_section` — re-check the revision and edit one block; return change summary/timestamp without appending a visible note by default.
 - `slack_delete_canvas_section` — preview and delete one exact block with fresh revision checks and separate approval; no batch or whole-Canvas deletion.
 - `slack_set_canvas_access` — set read/write access for explicitly selected regular channels or users; no ownership transfer.
+- `slack_broadcast_reply` — promote an existing bot reply without editing it. Use a reply permalink or `channel` and `ts`, plus the parent `threadTs` unless present in the permalink. Supply `expectedFileId` for a file. This requires user read access, bot `chat:write`, and broadcast approval.
 - `slack_upload_file` — upload one local file or inline text, optionally syntax-formatted as a snippet, privately or to a channel/thread.
 - `slack_get_file_info` — retrieve allowlisted file/Canvas metadata and available permalinks using the bot token.
 
@@ -159,6 +160,8 @@ The default Canvas is a concise **current-state, findings-only report for decisi
 - Upload input is exactly one of `path` or `content`; inline content requires `filename`. Paths resolve relative to the session cwd and support `~/` and a leading `@`. Files are snapshotted before confirmation so the approved bytes are the uploaded bytes.
 - Uploads without `channel` are private. `threadTs` requires a channel and must identify the parent message, not a reply. `initialComment` also requires a channel.
 - Set `snippetType` to a Slack syntax identifier (e.g. `sql`, `python`, `text`). A `.md` snippet is source text, **not** a rendered Canvas.
+- For a new file, `replyBroadcast: true` requires `initialComment`, `channel`, the parent `threadTs`, user thread read access and bot `chat:write`. The tool posts the file and caption together, identifies that bot reply by file ID, then sends a separate [`chat.update`](https://docs.slack.dev/reference/methods/chat.update/) containing only `channel`, `ts` and `reply_broadcast: true`. Slack rejects simultaneous content changes (`no_dual_broadcast_content_update`).
+- To publish first and broadcast later, omit `replyBroadcast`, then use `slack_broadcast_reply` on the verified reply when authorized. `broadcast_requested` is not delivery proof. Check the file ID on the thread reply and the broadcast in channel history. If verification or promotion fails, the thread reply may remain. Never automatically repost or re-upload.
 - Upload limit: 20 MiB by default; set `PI_SLACK_MAX_UPLOAD_BYTES` to an integer from 1 through 104857600 (100 MiB). Empty files, non-regular files, and oversized files are rejected.
 - Uploads use `files.getUploadURLExternal` → unauthenticated byte upload → `files.completeUploadExternal`. The retired `files.upload` API is not used. Signed upload URLs and private download URLs are not returned.
 - Network operations have a two-minute deadline and accept cancellation. No mutation is retried automatically. On failure, inspect the reported stage and known ID before retrying: a lost response can mean the write succeeded. Upload completion can only be called once.
