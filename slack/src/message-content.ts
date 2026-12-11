@@ -121,19 +121,37 @@ function render(value: unknown, depth = 0): string {
 
 export interface MessageContent {
   text?: string;
+  files?: unknown[];
   blocks?: unknown[];
   attachments?: unknown[];
 }
 
+// Verify attachments without exposing private file metadata or download URLs.
+export function messageFileIds(message: MessageContent): string[] {
+  return array(message.files)
+    .map(file => string(object(file).id))
+    .filter(id => /^F[A-Z0-9]+$/.test(id));
+}
+
+function messageContentFields(message: MessageContent) {
+  return {
+    text: message.text,
+    blocks: message.blocks,
+    attachments: message.attachments,
+    fileIds: message.files ? messageFileIds(message) : undefined,
+  };
+}
+
 export function messageContentSource(message: MessageContent): string {
+  return JSON.stringify(messageContentFields(message), null, 2);
+}
+
+export function messageContentRevision(message: MessageContent): string {
+  const fields = messageContentFields(message);
+  // Slack can regenerate block IDs between reads of unchanged content.
   return JSON.stringify(
-    {
-      text: message.text,
-      blocks: message.blocks,
-      attachments: message.attachments,
-    },
-    null,
-    2,
+    {...fields, fileIds: fields.fileIds ?? []},
+    (key, value) => (key === 'block_id' ? undefined : value),
   );
 }
 

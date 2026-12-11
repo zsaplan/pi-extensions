@@ -8,6 +8,7 @@ import {withCanvasWrite} from './canvas.ts';
 import {registerCanvasTools} from './canvas-tools.ts';
 import {readSlackUploadLimit, type SlackConfig} from './config.ts';
 import {
+  broadcastReply,
   canvasAccess,
   canvasChange,
   createCanvas,
@@ -18,12 +19,25 @@ import {
   requireSlackId,
   requireText,
   uploadFile,
+  verifyBroadcastReply,
 } from './publishing.ts';
-import {resolveConversation, type SlackApiCaller} from './slack.ts';
+import {
+  messageContentRevision,
+  messageContentSource,
+  messageFileIds,
+} from './message-content.ts';
+import {
+  authTest,
+  parseSlackPermalink,
+  readThreadReplies,
+  resolveConversation,
+  type SlackApiCaller,
+} from './slack.ts';
 import {SLACK_MESSAGE_WRITING_GUIDELINES} from './writing-guidelines.ts';
 
 export interface PublishingDependencies {
   client: () => {client: SlackApiCaller; config: SlackConfig};
+  reader: () => SlackApiCaller;
   confirm: (
     config: SlackConfig,
     ctx: ExtensionContext,
@@ -251,6 +265,135 @@ export function registerPublishingTools(
     },
   });
   pi.registerTool({
+    name: 'slack_broadcast_reply',
+    label: 'Slack Broadcast Existing Reply',
+    description:
+      'Broadcast one existing bot-owned thread reply to its channel without editing content or posting another message. Normal write confirmation settings apply; thread grants never cover broadcasts.',
+    promptGuidelines: [
+      'Use slack_broadcast_reply only when explicitly asked to broadcast an existing reply. Read the exact reply first. Supply the reply URL or channel and reply ts, plus the parent threadTs if absent from the URL. For file replies pass expectedFileId from blocks-mode readback.',
+      'Finish and verify content changes separately before broadcasting. Never repost or re-upload to promote an existing reply. Confirm the same timestamp in channel history; on uncertainty stop and report the target.',
+    ],
+    parameters: Type.Object(
+      {
+        url: Type.Optional(
+          Type.String({description: 'Permalink to the reply, not its parent.'}),
+        ),
+        channel: Type.Optional(
+          Type.String({description: 'Channel ID or #name, unless using url.'}),
+        ),
+        ts: Type.Optional(
+          Type.String({
+            description: 'Existing reply timestamp, unless using url.',
+          }),
+        ),
+        threadTs: Type.Optional(
+          Type.String({
+            description: 'Parent timestamp, required unless present in url.',
+          }),
+        ),
+        expectedFileId: Type.Optional(
+          Type.String({
+            pattern: '^F[A-Z0-9]+$',
+            description:
+              'Required for a file reply. Only this single file may be attached; omit for replies without files.',
+          }),
+        ),
+        confirm,
+      },
+      {additionalProperties: false},
+    ),
+    async execute(_id, params, signal, _update, ctx) {
+      const link = params.url ? parseSlackPermalink(params.url) : undefined;
+      if (
+        link &&
+        (params.channel ||
+          params.ts ||
+          (params.threadTs &&
+            link.threadTs &&
+            params.threadTs !== link.threadTs))
+      )
+        throw new Error(
+          'Supply a reply URL or channel and ts, with a matching parent threadTs.',
+        );
+      const destination = link?.channel ?? params.channel;
+      const ts = link?.messageTs ?? params.ts;
+      const threadTs = link?.threadTs ?? params.threadTs;
+      if (
+        !destination ||
+        !ts ||
+        !threadTs ||
+        ts === threadTs ||
+        ![ts, threadTs].every(value => /^\d+\.\d+$/.test(value))
+      )
+        throw new Error(
+          'A channel, reply timestamp and distinct parent threadTs are required.',
+        );
+      const {client, config} = deps.client();
+      const reader = deps.reader();
+      const readSignal = deadline(signal);
+      const {id: channel} = await resolveConversation(
+        reader,
+        destination,
+        readSignal,
+      );
+      const target = `BROADCAST to channel ${channel}, threadTs=${threadTs}`;
+      const bot = await authTest(client, readSignal);
+      const inspect = async () => {
+        const replies = await readThreadReplies(
+          reader,
+          channel,
+          threadTs,
+          {oldest: ts, latest: ts, inclusive: true, limit: 2},
+          deadline(signal),
+        );
+        const reply = replies.find(item => item.ts === ts);
+        if (!reply)
+          throw new Error(
+            'Could not verify the exact Slack reply. No broadcast attempted.',
+          );
+        verifyBroadcastReply(reply, threadTs, bot.user_id, target);
+        const fileIds = messageFileIds(reply);
+        const files = reply.files ?? [];
+        if (
+          !Array.isArray(files) ||
+          files.length !== (params.expectedFileId ? 1 : 0) ||
+          fileIds[0] !== params.expectedFileId
+        )
+          throw new Error(
+            'Expected file mismatch. Specify expectedFileId for exactly one attached file, or omit it for no files. No broadcast attempted.',
+          );
+        return {reply, fileIds, revision: messageContentRevision(reply)};
+      };
+      const {reply, fileIds, revision} = await inspect();
+      await deps.confirm(config, ctx, {
+        title: 'Broadcast this existing reply to the channel?',
+        target: `${target}, replyTs=${ts}`,
+        preview: `Reply source (notification text, layout and file IDs):\n${messageContentSource(reply)}`,
+        confirm: params.confirm,
+        signal,
+      });
+      if (
+        ctx.hasUI &&
+        !config.skipSendConfirm &&
+        (await inspect()).revision !== revision
+      )
+        throw new Error(
+          'Reply changed during confirmation. Read it again before requesting fresh approval. No broadcast attempted.',
+        );
+      return result({
+        ...(await broadcastReply(
+          client,
+          channel,
+          ts,
+          target,
+          deadline(signal),
+        )),
+        threadTs,
+        fileIds,
+      });
+    },
+  });
+  pi.registerTool({
     name: 'slack_upload_file',
     label: 'Slack Upload File or Snippet',
     description:
@@ -261,6 +404,7 @@ export function registerPublishingTools(
       ...SLACK_MESSAGE_WRITING_GUIDELINES,
       'Use slack_upload_file for files/content the user asks to upload, or for an HTML visual reply selected under the slack-publish-report skill’s format and scope rules. A proactive update alone does not authorize an upload. Provide exactly one of path or content.',
       'slack_upload_file uploads are private without channel. threadTs must be the parent message timestamp. A session thread grant covers uploads only to that exact thread. Do not upload an entire session or unrelated sensitive evidence.',
+      'Use replyBroadcast=true only for an explicitly requested new file broadcast. It needs channel, parent threadTs and initialComment. The file reply posts first and can remain even if broadcast fails. Verify fileIds in blocks mode and the broadcast in channel history. For an existing reply use slack_broadcast_reply, never re-upload.',
       'slack_upload_file snippetType is for source/logs/SQL; a Markdown snippet is not a rendered Canvas. Keep initialComment short and use message mrkdwn.',
       'If slack_upload_file reports a failed or uncertain stage, inspect the returned fileId with slack_get_file_info before deciding whether to retry.',
     ],
@@ -288,6 +432,12 @@ export function registerPublishingTools(
         }),
       ),
       threadTs: Type.Optional(Type.String()),
+      replyBroadcast: Type.Optional(
+        Type.Boolean({
+          description:
+            'Share one file reply, verify it, then broadcast that same reply without editing it. Requires channel, threadTs and initialComment.',
+        }),
+      ),
       initialComment: Type.Optional(Type.String({maxLength: 3500})),
       confirm,
     }),
@@ -306,14 +456,18 @@ export function registerPublishingTools(
         ? `${channel.id}${params.threadTs ? ` thread ${params.threadTs}` : ''}`
         : 'PRIVATE (not shared to a channel)';
       await deps.confirm(config, ctx, {
-        title: 'Upload Slack file?',
-        target,
+        title: params.replyBroadcast
+          ? 'Upload and broadcast Slack file?'
+          : 'Upload Slack file?',
+        target: params.replyBroadcast
+          ? `BROADCAST to channel: ${target}. Posts the file and caption to the thread first. They may remain there even if broadcasting fails.`
+          : target,
         threadScope:
-          channel && params.threadTs
+          channel && params.threadTs && !params.replyBroadcast
             ? {channelId: channel.id, parentThreadTs: params.threadTs}
             : undefined,
         signal,
-        preview: `Source: ${prepared.source}\nFilename: ${prepared.filename}\nTitle: ${params.title ?? prepared.filename}\nBytes: ${prepared.bytes.length}\nSyntax: ${params.snippetType ?? 'file'}\n${params.initialComment ? `Comment: ${preview(params.initialComment)}\n` : ''}${params.content !== undefined || params.snippetType ? preview(prepared.bytes.subarray(0, 1000).toString('utf8')) : '(Binary/file content not previewed)'}`,
+        preview: `Source: ${prepared.source}\nFilename: ${prepared.filename}\nTitle: ${params.title ?? prepared.filename}\nBytes: ${prepared.bytes.length}\nSyntax: ${params.snippetType ?? 'file'}\n${params.initialComment ? `Comment: ${params.replyBroadcast ? params.initialComment : preview(params.initialComment)}\n` : ''}${params.content !== undefined || params.snippetType ? preview(prepared.bytes.subarray(0, 1000).toString('utf8')) : '(Binary/file content not previewed)'}`,
         confirm: params.confirm,
       });
       signal?.throwIfAborted();
@@ -323,6 +477,7 @@ export function registerPublishingTools(
           {...params, channel: channel?.id},
           prepared,
           deadline(signal),
+          params.replyBroadcast ? deps.reader() : undefined,
         ),
       );
     },
