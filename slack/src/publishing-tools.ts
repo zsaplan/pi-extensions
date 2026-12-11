@@ -261,6 +261,7 @@ export function registerPublishingTools(
       ...SLACK_MESSAGE_WRITING_GUIDELINES,
       'Use slack_upload_file for files/content the user asks to upload, or for an HTML visual reply selected under the slack-publish-report skill’s format and scope rules. A proactive update alone does not authorize an upload. Provide exactly one of path or content.',
       'slack_upload_file uploads are private without channel. threadTs must be the parent message timestamp. A session thread grant covers uploads only to that exact thread. Do not upload an entire session or unrelated sensitive evidence.',
+      'Use replyBroadcast=true only for an explicitly requested file broadcast. It needs a channel, parent threadTs and initialComment, and cannot reuse thread approval. Verify fileIds on the reply with formatMode=blocks and the broadcast in channel history; a caption may remain on failure. Never automatically repost.',
       'slack_upload_file snippetType is for source/logs/SQL; a Markdown snippet is not a rendered Canvas. Keep initialComment short and use message mrkdwn.',
       'If slack_upload_file reports a failed or uncertain stage, inspect the returned fileId with slack_get_file_info before deciding whether to retry.',
     ],
@@ -288,6 +289,12 @@ export function registerPublishingTools(
         }),
       ),
       threadTs: Type.Optional(Type.String()),
+      replyBroadcast: Type.Optional(
+        Type.Boolean({
+          description:
+            'Post one caption reply, then attach the file and broadcast that reply to the channel. Requires channel, threadTs and initialComment.',
+        }),
+      ),
       initialComment: Type.Optional(Type.String({maxLength: 3500})),
       confirm,
     }),
@@ -306,14 +313,18 @@ export function registerPublishingTools(
         ? `${channel.id}${params.threadTs ? ` thread ${params.threadTs}` : ''}`
         : 'PRIVATE (not shared to a channel)';
       await deps.confirm(config, ctx, {
-        title: 'Upload Slack file?',
-        target,
+        title: params.replyBroadcast
+          ? 'Upload and broadcast Slack file?'
+          : 'Upload Slack file?',
+        target: params.replyBroadcast
+          ? `BROADCAST to channel: ${target}. Posts the caption first. If the update fails, the caption may remain without the file.`
+          : target,
         threadScope:
-          channel && params.threadTs
+          channel && params.threadTs && !params.replyBroadcast
             ? {channelId: channel.id, parentThreadTs: params.threadTs}
             : undefined,
         signal,
-        preview: `Source: ${prepared.source}\nFilename: ${prepared.filename}\nTitle: ${params.title ?? prepared.filename}\nBytes: ${prepared.bytes.length}\nSyntax: ${params.snippetType ?? 'file'}\n${params.initialComment ? `Comment: ${preview(params.initialComment)}\n` : ''}${params.content !== undefined || params.snippetType ? preview(prepared.bytes.subarray(0, 1000).toString('utf8')) : '(Binary/file content not previewed)'}`,
+        preview: `Source: ${prepared.source}\nFilename: ${prepared.filename}\nTitle: ${params.title ?? prepared.filename}\nBytes: ${prepared.bytes.length}\nSyntax: ${params.snippetType ?? 'file'}\n${params.initialComment ? `Comment: ${params.replyBroadcast ? params.initialComment : preview(params.initialComment)}\n` : ''}${params.content !== undefined || params.snippetType ? preview(prepared.bytes.subarray(0, 1000).toString('utf8')) : '(Binary/file content not previewed)'}`,
         confirm: params.confirm,
       });
       signal?.throwIfAborted();

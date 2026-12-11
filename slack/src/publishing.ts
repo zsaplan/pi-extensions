@@ -5,6 +5,8 @@ import {basename, resolve} from 'node:path';
 import {
   SlackApiError,
   collectSlackWarnings,
+  postMessage,
+  type ChatUpdateMessageResponse,
   type SlackApiCaller,
   type SlackApiEnvelope,
 } from './slack.ts';
@@ -233,6 +235,7 @@ export interface UploadInput {
   altText?: string;
   channel?: string;
   threadTs?: string;
+  replyBroadcast?: boolean;
   initialComment?: string;
 }
 export interface PreparedUpload {
@@ -241,7 +244,17 @@ export interface PreparedUpload {
   source: string;
 }
 
+function broadcastTarget(input: UploadInput) {
+  const {channel, threadTs, initialComment: text} = input;
+  if (!channel || !threadTs || !text)
+    throw new Error(
+      'replyBroadcast requires channel, threadTs and initialComment.',
+    );
+  return {channel, threadTs, text};
+}
+
 export function validateUpload(input: UploadInput): void {
+  if (input.replyBroadcast) broadcastTarget(input);
   if ((input.path !== undefined) === (input.content !== undefined))
     throw new Error('Provide exactly one of path or content.');
   if (input.content !== undefined && !input.filename)
@@ -324,6 +337,74 @@ export async function prepareUpload(
 }
 
 export async function uploadFile(
+  client: SlackApiCaller,
+  input: UploadInput,
+  prepared: PreparedUpload,
+  signal?: AbortSignal,
+) {
+  if (!input.replyBroadcast)
+    return completeUpload(client, input, prepared, signal);
+
+  const target = broadcastTarget(input);
+  const {channel, threadTs, text} = target;
+  // Completion cannot broadcast. Keep the file private until chat.update
+  // attaches it to the same ordinary reply that it promotes.
+  const {title, snippetType, altText} = input;
+  const file = await completeUpload(
+    client,
+    {title, snippetType, altText},
+    prepared,
+    signal,
+  );
+  const context = `Private upload completed; fileId=${file.fileId}, channel=${channel}, threadTs=${threadTs}`;
+  const reply = await publishingWrite(
+    () => postMessage(client, {...target, replyBroadcast: false}, signal),
+    `${context}. Caption post failed; check the thread before retrying`,
+  );
+  const {ts} = reply;
+  if (
+    !reply.ok ||
+    reply.channel !== channel ||
+    !ts ||
+    ts === threadTs ||
+    reply.message?.thread_ts !== threadTs ||
+    reply.message.ts !== ts
+  ) {
+    throw new Error(
+      `${context}. Could not verify the caption reply (ts=${ts ?? 'unknown'}). No broadcast attempted. Inspect the thread; do not repost.`,
+    );
+  }
+  const posted = `${context}, replyTs=${ts}. Caption posted`;
+  const update = await publishingWrite(
+    () =>
+      client.call<ChatUpdateMessageResponse>(
+        'chat.update',
+        {channel, ts, text, file_ids: [file.fileId], reply_broadcast: true},
+        signal,
+      ),
+    `${posted}; attachment and broadcast not confirmed. Do not repost`,
+  );
+  if (!update.ok || update.channel !== channel || update.ts !== ts)
+    throw new Error(
+      `${posted}; attachment and broadcast uncertain. Inspect the reply; do not repost.`,
+    );
+  return {
+    fileId: file.fileId,
+    channel,
+    threadTs,
+    ts,
+    stage: 'broadcast_requested',
+    visibility: 'channel_share_requested',
+    warnings: [
+      ...file.warnings,
+      ...collectSlackWarnings(reply),
+      ...collectSlackWarnings(update),
+    ],
+    note: 'Verify the file on the reply and its broadcast in channel history before claiming delivery. Do not repost.',
+  };
+}
+
+async function completeUpload(
   client: SlackApiCaller,
   input: UploadInput,
   prepared: PreparedUpload,

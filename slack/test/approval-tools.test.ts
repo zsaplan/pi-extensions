@@ -246,6 +246,18 @@ test('thread approval covers uploads/replies and verified edits but excludes bro
     call => call.method === 'canvases.edit',
   ).length;
   ctx.ui.confirm = async () => false;
+  const beforeBroadcast = calls.length;
+  await assert.rejects(
+    execute('slack_upload_file', {
+      ...thread,
+      content: 'Report',
+      filename: 'release.html',
+      initialComment: 'Release summary',
+      replyBroadcast: true,
+    }),
+    /cancelled/,
+  );
+  assert.equal(calls.length, beforeBroadcast);
   await assert.rejects(
     execute('slack_delete_canvas_section', deletion),
     /cancelled/,

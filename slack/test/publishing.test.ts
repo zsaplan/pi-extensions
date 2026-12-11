@@ -150,6 +150,20 @@ test('upload validates sources, destinations, filenames and UTF-8 byte size', as
     {content: 'hello'},
     {content: 'hello', filename: 'a', threadTs: '1.0'},
     {content: 'hello', filename: 'a', initialComment: 'hi'},
+    {
+      content: 'hello',
+      filename: 'a',
+      channel: 'C123',
+      replyBroadcast: true,
+      initialComment: 'hi',
+    },
+    {
+      content: 'hello',
+      filename: 'a',
+      channel: 'C123',
+      replyBroadcast: true,
+      threadTs: '1.0',
+    },
   ]) {
     assert.throws(() => validateUpload(input));
   }
@@ -236,6 +250,70 @@ test('upload sends unauthenticated bytes then finalizes with channel/thread and 
     'bytes',
     'files.completeUploadExternal',
   ]);
+});
+
+test('broadcast attaches a private upload only to its verified caption reply and never retries', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response('OK'));
+  const input = {
+    content: 'release',
+    filename: 'report.html',
+    channel: 'C123',
+    threadTs: '1.0',
+    initialComment: 'Ready',
+    replyBroadcast: true,
+  };
+  const prepared = await prepareUpload(input, '/', 100);
+  const calls: string[] = [];
+  let parent = '1.0';
+  let fail = false;
+  const client = caller((method, body) => {
+    calls.push(method);
+    if (method === 'files.getUploadURLExternal')
+      return {
+        ok: true,
+        file_id: 'F123',
+        upload_url: 'https://files.slack.com/upload/test',
+      };
+    if (method === 'files.completeUploadExternal') {
+      assert.equal(body.channel_id, undefined);
+      assert.equal(body.thread_ts, undefined);
+      assert.equal(body.initial_comment, undefined);
+      return {ok: true, files: [{id: 'F123'}]};
+    }
+    assert.equal(body.channel, input.channel);
+    assert.equal(body.text, input.initialComment);
+    if (method === 'chat.postMessage') {
+      assert.equal(body.thread_ts, input.threadTs);
+      assert.equal(body.reply_broadcast, false);
+      return {
+        ok: true,
+        channel: 'C123',
+        ts: '2.0',
+        message: {thread_ts: parent, ts: '2.0'},
+      };
+    }
+    assert.equal(method, 'chat.update');
+    assert.equal(body.ts, '2.0');
+    assert.deepEqual(body.file_ids, ['F123']);
+    assert.equal(body.reply_broadcast, true);
+    if (fail) throw new Error('lost response');
+    return {ok: true, channel: 'C123', ts: '2.0'};
+  });
+  const run = () => uploadFile(client, input, prepared);
+  const expected = [
+    'files.getUploadURLExternal',
+    'files.completeUploadExternal',
+    'chat.postMessage',
+    'chat.update',
+  ];
+  assert.equal((await run()).stage, 'broadcast_requested');
+  assert.deepEqual(calls.splice(0), expected);
+  fail = true;
+  await assert.rejects(run(), /fileId=F123.*replyTs=2.0.*Do not repost/);
+  assert.deepEqual(calls.splice(0), expected);
+  parent = '3.0';
+  await assert.rejects(run(), /No broadcast attempted/);
+  assert.deepEqual(calls, expected.slice(0, -1));
 });
 
 test('private upload omits destination and reports private visibility', async t => {
