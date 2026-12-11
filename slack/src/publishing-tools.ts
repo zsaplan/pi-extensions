@@ -295,7 +295,7 @@ export function registerPublishingTools(
           Type.String({
             pattern: '^F[A-Z0-9]+$',
             description:
-              'Require this exact file on the reply before broadcasting.',
+              'Required for a file reply. Only this single file may be attached; omit for replies without files.',
           }),
         ),
         confirm,
@@ -353,9 +353,14 @@ export function registerPublishingTools(
           );
         verifyBroadcastReply(reply, threadTs, bot.user_id, target);
         const fileIds = messageFileIds(reply);
-        if (params.expectedFileId && !fileIds.includes(params.expectedFileId))
+        const files = reply.files ?? [];
+        if (
+          !Array.isArray(files) ||
+          files.length !== (params.expectedFileId ? 1 : 0) ||
+          fileIds[0] !== params.expectedFileId
+        )
           throw new Error(
-            'Expected file is not attached to this reply. No broadcast attempted.',
+            'Expected file mismatch. Specify expectedFileId for exactly one attached file, or omit it for no files. No broadcast attempted.',
           );
         return {reply, fileIds, revision: messageContentRevision(reply)};
       };

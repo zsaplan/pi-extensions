@@ -53,7 +53,7 @@ The user token must be able to access conversations before pi can read them. The
 - `slack_edit_canvas_section` — re-check the revision and edit one block; return change summary/timestamp without appending a visible note by default.
 - `slack_delete_canvas_section` — preview and delete one exact block with fresh revision checks and separate approval; no batch or whole-Canvas deletion.
 - `slack_set_canvas_access` — set read/write access for explicitly selected regular channels or users; no ownership transfer.
-- `slack_broadcast_reply` — promote an existing bot reply without editing it. Use a reply permalink or `channel` and `ts`, plus the parent `threadTs` unless present in the permalink. Supply `expectedFileId` for a file. Requires user read access and bot `chat:write`. Normal write confirmation settings apply; thread grants do not cover broadcasts. After interactive approval the tool rechecks the reply and stops if the content changed.
+- `slack_broadcast_reply` — promote an existing bot reply without editing it. Use a reply permalink or `channel` and `ts`, plus the parent `threadTs` unless present in the permalink. Supply `expectedFileId` for exactly one attached file. Omit it only for a reply without files. Requires user read access and bot `chat:write`. Normal write confirmation settings apply; thread grants do not cover broadcasts. After interactive approval the tool rechecks the reply and stops if the content changed.
 - `slack_upload_file` — upload one local file or inline text, optionally syntax-formatted as a snippet, privately or to a channel/thread.
 - `slack_get_file_info` — retrieve allowlisted file/Canvas metadata and available permalinks using the bot token.
 

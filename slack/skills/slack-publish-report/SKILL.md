@@ -92,7 +92,7 @@ For a requested, non-broadcast reply sharing specific findings in a known thread
 
 1. To post now and broadcast later, send the normal reply or threaded upload without `replyBroadcast`. Keep the parent timestamp and the new reply timestamp. Broadcast only when explicitly requested; a thread grant is not sufficient.
 2. Read the exact reply with `slack_read_thread` in blocks mode. Verify the body and any expected file in `fileIds`. Channel-level file sharing alone does not prove attachment. If the attachment is missing, stop rather than broadcast a bare caption. Make any authorized edits separately and verify them first.
-3. Use `slack_broadcast_reply` with the reply URL or channel and reply `ts`, plus parent `threadTs` unless present in the URL. Pass `expectedFileId` for a file. Do not send replacement text, blocks or files with the broadcast.
+3. Use `slack_broadcast_reply` with the reply URL or channel and reply `ts`, plus parent `threadTs` unless present in the URL. Pass `expectedFileId` for a single file, or omit it for no files. Replies with multiple files are not supported. Do not send replacement text, blocks or files with the broadcast.
 4. Verify the same reply timestamp and caption in channel history and the attachment on the thread reply. A channel reference may not show the attachment. On an uncertain outcome report the known IDs, inspect both surfaces and never automatically retry or repost.
 
 ## Editorial policy and report shape

@@ -323,6 +323,13 @@ test('promoting a verified reply never sends replacement content or broadcasts t
     await assert.rejects(run(target), /unbroadcast bot reply/);
     Object.assign(reply, original);
   }
+  await assert.rejects(run(target), /Expected file/);
+  reply.files.push({id: 'F456'});
+  await assert.rejects(
+    run({...target, expectedFileId: 'F123'}),
+    /Expected file/,
+  );
+  reply.files.pop();
   const approveWhile = (change: () => void) =>
     tools
       .get('slack_broadcast_reply')!
