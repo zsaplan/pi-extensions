@@ -65,6 +65,43 @@ We need to know whether it could duplicate vendor submissions. <https://example.
 
 An FYI does not need an artificial request or a repeated “no action needed” footer.
 
+## Longer reply with expandable detail
+
+For the same export incident, the reader needs the result, remaining risk, and owner up front. Engineers may also want the timeline and verification method. This is a fictional draft payload:
+
+```json
+{
+  "channel": "C0123456789",
+  "threadTs": "1700000000.000100",
+  "text": "Recovery uploads are complete, but the incident is open. A startup error blocked three exports. Coverage checks passed for 24 files covering 160 transactions. Operations still needs to verify vendor acceptance and downstream delivery. Before any retry, check existing files and submissions to avoid duplicates. Evidence: https://example.com/recovery-report",
+  "blocks": [
+    {"type": "section", "text": {"type": "mrkdwn", "text": "*Recovery uploads are complete. The incident remains open.* A startup error blocked three exports."}},
+    {"type": "section", "text": {"type": "mrkdwn", "text": "*What we verified:* Coverage checks passed for `24 files` covering `160 transactions`."}},
+    {"type": "section", "text": {"type": "mrkdwn", "text": "*Still open:* Operations needs to confirm vendor acceptance and downstream delivery. Before any retry, check existing files and submissions to avoid duplicates."}},
+    {
+      "type": "container",
+      "title": {"type": "plain_text", "text": "Recovery timeline"},
+      "is_collapsible": true,
+      "default_collapsed": true,
+      "child_blocks": [
+        {"type": "section", "text": {"type": "mrkdwn", "text": "• 09:10 UTC — The export worker failed to start.\\n• 09:45 UTC — The worker restarted after the fix.\\n• 10:20 UTC — The final recovery file was uploaded."}}
+      ]
+    },
+    {
+      "type": "container",
+      "title": {"type": "plain_text", "text": "How we checked coverage"},
+      "is_collapsible": true,
+      "default_collapsed": true,
+      "child_blocks": [
+        {"type": "section", "text": {"type": "mrkdwn", "text": "We matched the transaction IDs in the uploaded files against the original export list. <https://example.com/recovery-report|File list and coverage results>"}}
+      ]
+    }
+  ]
+}
+```
+
+Use only the sections the evidence supports. The retry safeguard stays visible because it changes what a reader can safely do.
+
 ## Investigation summary: native Markdown
 
 Use a compact table when it makes comparisons easier. Supply both the visible `markdown` and an essential-content `text` fallback. This is a draft payload, not authorization to post:
